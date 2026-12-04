@@ -160,7 +160,7 @@ a minute, it prints the submission ID so you can look it up in Blotato before
 trying again. If the connection drops while a post is being sent, it stops,
 says which posts already went through, and asks you to check
 [your posts in Blotato](https://my.blotato.com/posts) before running it
-again, so nothing gets posted twice.
+again, so you can see what went through before posting again.
 
 ## Use it from Claude Code
 
