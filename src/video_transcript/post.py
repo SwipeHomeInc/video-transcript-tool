@@ -122,7 +122,14 @@ def _choose_account(ask: Callable[[str], str], show: Callable[[str], None]):
     return choose
 
 
-def main(argv: Optional[Sequence[str]] = None, ask: Callable[[str], str] = input,
+def ask_stderr(prompt: str) -> str:
+    """input(), with the prompt on stderr so stdout stays the JSON in --dry-run."""
+    sys.stderr.write(prompt)
+    sys.stderr.flush()
+    return input()
+
+
+def main(argv: Optional[Sequence[str]] = None, ask: Callable[[str], str] = ask_stderr,
          make_claude=drafting.make_client, make_blotato=blotato.Client) -> int:
     args = build_parser().parse_args(argv)
     color = _use_color()
@@ -140,6 +147,7 @@ def main(argv: Optional[Sequence[str]] = None, ask: Callable[[str], str] = input
     load_env(args.env_file)
     accounts_given = dict(args.account)
     now = datetime.now(timezone.utc)
+    sent: list[str] = []
     try:
         # Check the time and keys before spending a Claude call.
         blotato.schedule_time(now, args.delay, args.at)
@@ -181,19 +189,34 @@ def main(argv: Optional[Sequence[str]] = None, ask: Callable[[str], str] = input
                     platform, accounts, accounts_given.get(platform),
                     _choose_account(ask, show))
             # The time is worked out per post, right before sending, so time
-            # spent reviewing never brings a post under the 1-hour rule.
+            # spent reviewing doesn't eat into the hour. The client checks the
+            # hour again right before each request.
             send_now = datetime.now(timezone.utc)
             when = blotato.schedule_time(send_now, args.delay, args.at)
             payload = blotato.build_post_payload(platform, account_id, text, when, send_now)
             if args.dry_run:
                 print(json.dumps(payload, indent=2, ensure_ascii=False), flush=True)
                 continue
-            all_ok = _send(client, platform, payload, show) and all_ok
+            try:
+                all_ok = _send(client, platform, payload, show) and all_ok
+            except blotato.UncertainSend as e:
+                return fail(
+                    f"{platform}: {e}. The post may or may not have gone through. "
+                    f"{_sent_line(sent)} Check {blotato.POSTS_PAGE} (or {blotato.LOGS_PAGE}) "
+                    "before running again, or it could be posted twice.")
+            except blotato.BlotatoError as e:
+                return fail(f"{platform}: {e} {_sent_line(sent)}")
+            sent.append(platform)
     except (drafting.DraftError, blotato.BlotatoError) as e:
-        return fail(str(e))
+        return fail(f"{e} {_sent_line(sent)}" if sent else str(e))
     except (EOFError, KeyboardInterrupt):
         return fail("Stopped.")
     return 0 if all_ok else 1
+
+
+def _sent_line(sent: list[str]) -> str:
+    return (f"Already submitted: {', '.join(sent)}." if sent
+            else "No other posts were submitted.")
 
 
 def _send(client: blotato.Client, platform: str, payload: dict,
@@ -205,7 +228,12 @@ def _send(client: blotato.Client, platform: str, payload: dict,
     if not created.get("scheduledTime"):
         show(f"  {platform}: ! Blotato's reply has no scheduledTime. Check "
              "https://my.blotato.com/posts right away.")
-    status = client.wait_for_status(sub_id)
+    try:
+        status = client.wait_for_status(sub_id)
+    except blotato.BlotatoError as e:
+        show(f"  {platform}: submitted, but checking its status failed ({e}). Look up "
+             f"submission ID {sub_id} at {blotato.POSTS_PAGE} before posting again.")
+        return True
     state = status.get("status")
     if state == "scheduled":
         show(f"  {platform}: scheduled for {status.get('scheduledTime')}")

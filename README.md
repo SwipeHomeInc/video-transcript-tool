@@ -136,9 +136,11 @@ draft before approving: machine transcripts mishear names.
 
 **The one-hour rule.** Every post is scheduled at least an hour out, never
 published on the spot, so you have time to change your mind in Blotato. The
-default is an hour from when each post is sent; `--delay 120` (minutes) or
-`--at 2026-12-05T09:30` (local time, or add `Z` or an offset) sets a later
-time. Anything sooner is refused.
+default is a minute or two past the hour from when each post is sent;
+`--delay 120` (minutes) or `--at 2026-12-05T09:30` (local time, or add `Z`
+or an offset) sets a later time. The hour is checked again right before
+every request to Blotato, and a post whose time has come within the hour is
+not sent.
 
 **Dry run.** `--dry-run` prints the exact JSON each post would send to
 Blotato's `POST /v2/posts` and makes no Blotato calls at all (Claude still
@@ -146,7 +148,7 @@ writes the drafts). Account IDs show as placeholders unless you pass them.
 
 | Flag | What it does |
 |---|---|
-| `--delay MINUTES` | Publish this many minutes after sending (default and minimum 60) |
+| `--delay MINUTES` | Publish about this many minutes after sending (default and minimum 60) |
 | `--at TIME` | Publish at this time instead |
 | `--account x=ID` | The Blotato account to post to, per platform (`x`, `linkedin`, `threads`). Without it, the tool uses your one connected account on that platform, or asks which one if you have several. |
 | `--dry-run` | Print the request bodies; send nothing |
@@ -155,7 +157,10 @@ writes the drafts). Account IDs show as placeholders unless you pass them.
 After sending, it checks each post's status and prints when it's scheduled
 for, or Blotato's error if it failed. If a status doesn't settle within about
 a minute, it prints the submission ID so you can look it up in Blotato before
-trying again.
+trying again. If the connection drops while a post is being sent, it stops,
+says which posts already went through, and asks you to check
+[your posts in Blotato](https://my.blotato.com/posts) before running it
+again, so nothing gets posted twice.
 
 ## Use it from Claude Code
 

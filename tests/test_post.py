@@ -96,14 +96,29 @@ def test_payload_matches_documented_schema(platform):
 
 
 def test_payload_refuses_less_than_an_hour_out():
-    with pytest.raises(blotato.BlotatoError, match="1 hour"):
+    with pytest.raises(blotato.BlotatoError, match="less than an hour"):
         blotato.build_post_payload("twitter", "1", "Hi", NOW + timedelta(minutes=59),
                                    now=NOW)
+    # Sub-second parts are cut when formatted, so the check runs on the string.
+    with pytest.raises(blotato.BlotatoError, match="less than an hour"):
+        blotato.build_post_payload("twitter", "1", "Hi",
+                                   NOW + timedelta(hours=1, microseconds=500_000),
+                                   now=NOW + timedelta(microseconds=900_000))
+
+
+def test_default_schedule_lands_safely_past_the_hour():
+    late = NOW + timedelta(seconds=59, microseconds=999_999)
+    when = blotato.schedule_time(late)
+    assert when == NOW + timedelta(hours=1, minutes=2) and when.second == 0
+    sent = blotato.build_post_payload("twitter", "1", "Hi", when, now=late)["scheduledTime"]
+    lead = datetime.fromisoformat(sent.replace("Z", "+00:00")) - late
+    assert lead > timedelta(hours=1, minutes=1)  # room for a 60 s 429 wait
 
 
 def test_schedule_time_rules():
-    assert blotato.schedule_time(NOW) == NOW + timedelta(hours=1)
-    assert blotato.schedule_time(NOW, delay_minutes=90) == NOW + timedelta(minutes=90)
+    assert blotato.schedule_time(NOW, delay_minutes=90) == NOW + timedelta(minutes=92)
+    at = NOW + timedelta(hours=3, seconds=5)
+    assert blotato.schedule_time(NOW, at=at) == at
     with pytest.raises(blotato.BlotatoError, match="at least 1 hour"):
         blotato.schedule_time(NOW, delay_minutes=30)
     with pytest.raises(blotato.BlotatoError):
@@ -148,7 +163,8 @@ def test_429_waits_for_retry_after_then_retries_once():
             raise _http_error(429, {"Retry-After": "2"})
         return FakeResponse(b'{"postSubmissionId": "s1", "scheduledTime": "x"}')
 
-    client = blotato.Client("key", urlopen=urlopen, sleep=slept.append)
+    client = blotato.Client("key", urlopen=urlopen, sleep=slept.append,
+                            now=lambda: NOW)
     body = blotato.build_post_payload("twitter", "1", "Hi", NOW + timedelta(hours=2), now=NOW)
     assert client.create_post(body)["postSubmissionId"] == "s1"
     assert slept == [2.0] and len(calls) == 2
@@ -170,6 +186,72 @@ def test_429_without_retry_after_and_401_explain_themselves():
 def test_create_post_refuses_payload_without_schedule():
     with pytest.raises(blotato.BlotatoError, match="scheduledTime"):
         blotato.Client("k").create_post({"post": {}})
+
+
+def no_network(req, timeout):
+    raise AssertionError("must not reach the network")
+
+
+def test_create_post_refuses_a_time_under_the_hour_before_any_request():
+    body = blotato.build_post_payload("twitter", "1", "Hi", NOW + timedelta(hours=1, minutes=5),
+                                      now=NOW)
+    later = blotato.Client("k", urlopen=no_network, now=lambda: NOW + timedelta(minutes=6))
+    with pytest.raises(blotato.BlotatoError, match="less than an hour away"):
+        later.create_post(body)
+    past = dict(body, scheduledTime="2026-12-04T16:00:00Z")
+    with pytest.raises(blotato.BlotatoError, match="less than an hour away"):
+        blotato.Client("k", urlopen=no_network, now=lambda: NOW).create_post(past)
+
+
+def test_429_retry_is_refused_if_the_wait_brings_it_under_the_hour():
+    clock, calls = [NOW], []
+
+    def urlopen(req, timeout):
+        calls.append(req)
+        raise _http_error(429, {"Retry-After": "60"})
+
+    client = blotato.Client("k", urlopen=urlopen, now=lambda: clock[0],
+                            sleep=lambda s: clock.__setitem__(0, clock[0] + timedelta(seconds=s)))
+    body = blotato.build_post_payload("twitter", "1", "Hi", NOW + timedelta(hours=1, seconds=30),
+                                      now=NOW)
+    with pytest.raises(blotato.BlotatoError, match="less than an hour away"):
+        client.create_post(body)
+    assert len(calls) == 1
+
+
+def test_default_time_survives_a_60_second_429_wait():
+    clock, calls = [NOW], []
+
+    def urlopen(req, timeout):
+        calls.append(req)
+        if len(calls) == 1:
+            raise _http_error(429, {"Retry-After": "60"})
+        return FakeResponse(b'{"postSubmissionId": "s1"}')
+
+    client = blotato.Client("k", urlopen=urlopen, now=lambda: clock[0],
+                            sleep=lambda s: clock.__setitem__(0, clock[0] + timedelta(seconds=s)))
+    body = blotato.build_post_payload("twitter", "1", "Hi", blotato.schedule_time(NOW), now=NOW)
+    assert client.create_post(body)["postSubmissionId"] == "s1" and len(calls) == 2
+
+
+@pytest.mark.parametrize("failure", [
+    lambda: _http_error(502),
+    lambda: urllib.error.URLError("timed out"),
+    lambda: TimeoutError("read timed out"),
+])
+def test_unknown_outcome_of_a_create_is_uncertain(failure):
+    def urlopen(req, timeout):
+        raise failure()
+
+    body = blotato.build_post_payload("twitter", "1", "Hi", NOW + timedelta(hours=2), now=NOW)
+    with pytest.raises(blotato.UncertainSend):
+        blotato.Client("k", urlopen=urlopen, now=lambda: NOW).create_post(body)
+
+
+def test_non_json_reply_is_an_error_not_a_traceback():
+    client = blotato.Client("k", urlopen=lambda r, timeout: FakeResponse(b"<html>oops"))
+    with pytest.raises(blotato.BlotatoError, match="wasn't JSON"):
+        client.list_accounts()
 
 
 # --- the command ------------------------------------------------------------
@@ -225,3 +307,51 @@ def test_post_subcommand_leaves_url_parsing_alone():
     assert build_parser().parse_args(["https://x.com/a/status/1"]).url.startswith("https")
     with pytest.raises(SystemExit):
         post.main(["--help"])
+
+
+class FakeBlotato:
+    """Accepts the first create, then the network drops on the second."""
+
+    def __init__(self, key):
+        self.creates = 0
+
+    def list_accounts(self):
+        return [{"id": "1", "platform": "twitter"}, {"id": "2", "platform": "linkedin"},
+                {"id": "3", "platform": "threads"}]
+
+    def create_post(self, payload):
+        self.creates += 1
+        if self.creates == 2:
+            raise blotato.UncertainSend("Couldn't reach Blotato (timed out)")
+        return {"postSubmissionId": "s1", "scheduledTime": payload["scheduledTime"]}
+
+    def wait_for_status(self, sub_id):
+        return {"status": "scheduled", "scheduledTime": "t"}
+
+
+def test_network_drop_after_a_create_says_what_went_through(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("BLOTATO_API_KEY", "k")
+    transcript = tmp_path / "t.txt"
+    transcript.write_text("text", encoding="utf-8")
+    answers = iter(["a", "a", "a"])
+    code = post.main([str(transcript), "--env-file", str(tmp_path / "none")],
+                     ask=lambda prompt: next(answers),
+                     make_claude=lambda: FakeClaude(reply()), make_blotato=FakeBlotato)
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "linkedin: Couldn't reach Blotato" in err
+    assert "Already submitted: twitter." in err
+    assert "https://my.blotato.com/posts" in err and "posted twice" in err
+
+
+def test_dry_run_stdout_is_only_json(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO("a\ns\na\n"))
+    transcript = tmp_path / "t.txt"
+    transcript.write_text("text", encoding="utf-8")
+    code = post.main([str(transcript), "--dry-run", "--env-file", str(tmp_path / "none")],
+                     make_claude=lambda: FakeClaude(reply()))
+    assert code == 0
+    out = capsys.readouterr().out
+    first, end = json.JSONDecoder().raw_decode(out)
+    assert first["post"]["content"]["platform"] == "twitter"
+    assert "approve" not in out
