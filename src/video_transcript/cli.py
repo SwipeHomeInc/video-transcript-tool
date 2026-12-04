@@ -29,6 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="video-transcript",
         description="Word-for-word transcript of any video URL (X, YouTube, Vimeo, ...).",
+        epilog="To draft social posts from a transcript and schedule them in Blotato: "
+               "video-transcript post <transcript> (see video-transcript post --help).",
     )
     p.add_argument("url", help="video URL (anything yt-dlp can download)")
     p.add_argument("-o", "--output-dir", type=Path, default=Path("out"),
@@ -173,6 +175,10 @@ def find_duplicate(args: argparse.Namespace, info: dict, stem: str, detail):
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["post"]:
+        from .post import main as post_main
+        return post_main(argv[1:])
     args = build_parser().parse_args(argv)
     # Never crash on a transcript character the console encoding can't show
     # (e.g. Windows cp1252 when output is redirected).
