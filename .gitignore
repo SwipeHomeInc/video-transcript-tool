@@ -8,3 +8,4 @@ out*/
 *.m4a
 *.mp4
 *.part
+.env

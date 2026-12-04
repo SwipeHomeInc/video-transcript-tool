@@ -104,6 +104,64 @@ Colors turn off automatically when output isn't a terminal, or when
 
 `python -m video_transcript ...` works too.
 
+## Turn a transcript into social posts
+
+`video-transcript post` reads a transcript, asks Claude for three drafts built
+on its strongest quote or idea (X, LinkedIn, Threads), lets you approve, edit
+or skip each one, and schedules the approved ones in
+[Blotato](https://blotato.com). This sends the transcript to Anthropic's API,
+so unlike transcribing, it isn't local.
+
+Setup:
+
+```bash
+pip install 'video-transcript[post] @ git+https://github.com/SwipeHomeInc/video-transcript-tool'
+cp .env.example .env   # then fill in ANTHROPIC_API_KEY and BLOTATO_API_KEY
+```
+
+Keys are read from `.env` in the current folder, or from your shell's
+environment (which wins). `.env` is gitignored. `ANTHROPIC_MODEL` picks the
+Claude model (default `claude-opus-5-5`).
+
+Run it:
+
+```bash
+video-transcript post out/twitter-2128292125091520512.txt
+```
+
+The drafts stick to what the transcript says and credit the speaker when the
+transcript names them. The X draft's length is counted the way X counts it
+(links are 23); if it's over 280 you have to edit or skip it. Read every
+draft before approving: machine transcripts mishear names.
+
+**The one-hour rule.** Every post is scheduled at least an hour out, never
+published on the spot, so you have time to change your mind in Blotato. The
+default is a minute or two past the hour from when each post is sent;
+`--delay 120` (minutes) or `--at 2026-12-05T09:30` (local time, or add `Z`
+or an offset) sets a later time. The hour is checked again right before
+every request to Blotato, and a post whose time has come within the hour is
+not sent.
+
+**Dry run.** `--dry-run` prints the exact JSON each post would send to
+Blotato's `POST /v2/posts` and makes no Blotato calls at all (Claude still
+writes the drafts). Account IDs show as placeholders unless you pass them.
+
+| Flag | What it does |
+|---|---|
+| `--delay MINUTES` | Publish about this many minutes after sending (default and minimum 60) |
+| `--at TIME` | Publish at this time instead |
+| `--account x=ID` | The Blotato account to post to, per platform (`x`, `linkedin`, `threads`). Without it, the tool uses your one connected account on that platform, or asks which one if you have several. |
+| `--dry-run` | Print the request bodies; send nothing |
+| `--env-file PATH` | Read keys from another file |
+
+After sending, it checks each post's status and prints when it's scheduled
+for, or Blotato's error if it failed. If a status doesn't settle within about
+a minute, it prints the submission ID so you can look it up in Blotato before
+trying again. If the connection drops while a post is being sent, it stops,
+says which posts already went through, and asks you to check
+[your posts in Blotato](https://my.blotato.com/posts) before running it
+again, so you can see what went through before posting again.
+
 ## Use it from Claude Code
 
 This repo is also a [Claude Code plugin](https://code.claude.com/docs/en/plugins).
